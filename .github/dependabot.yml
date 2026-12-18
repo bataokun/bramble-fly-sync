@@ -1,0 +1,17 @@
+# Dependabot: watch the pinned Docker base images in ./Dockerfile
+# (relay/mailbox on GHCR, cloudflared on Docker Hub).
+# Full automation (user decision 2026-12-18): Dependabot opens one
+# grouped PR when a newer version is published, the
+# dependabot-auto-merge workflow merges it immediately (including
+# major bumps, unconditionally), and Fly Auto Deploy (Deploy on
+# Push) deploys main. No agent in the loop.
+version: 2
+updates:
+  - package-ecosystem: "docker"
+    directory: "/"
+    schedule:
+      interval: "daily"
+    groups:
+      docker-images:
+        patterns:
+          - "*"
