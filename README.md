@@ -1,122 +1,165 @@
 # bramble-fly-sync
 
-Bramble の同期基盤（Nostrリレー＋mailbox）を Fly.io の Machine 1台に載せ、
-Cloudflare Tunnel で前段を張る構成。ホスト名を2つに分けることで、Tunnel のホスト名
-振り分けだけで完結し、パス振り分けプロキシは不要。
+English | [日本語](README.ja.md)
+
+Self-host the [Bramble](https://github.com/bramble-sh/bramble) sync
+infrastructure (Nostr relay + mailbox) on a single Fly.io Machine,
+fronted by a Cloudflare Tunnel. Uses the official images as-is;
+Bramble's code is unmodified.
 
 ```text
-Bramble アプリ
-  │  wss://bramble-relay.example.com/?token=...   （Nostrリレー）
-  │  https://bramble-mailbox.example.com             （mailbox、トークンはヘッダ）
+Bramble app
+  │  wss://bramble-relay.example.com/?token=...   (Nostr relay)
+  │  https://bramble-mailbox.example.com          (mailbox, token via header)
   ▼
-Cloudflare（Tunnel）
+Cloudflare (Tunnel)
   ▼
-┌─ Fly Machine 1台（nrt / shared-cpu-1x / 256MB + swap 512MB）┐
-│  cloudflared ─► relay :7400                                │
-│             └─► mailbox :7401 ──► /data（Volume 1GB）      │
-└────────────────────────────────────────────────────────────┘
+┌─ One Fly Machine (shared-cpu-1x / 256MB + 512MB swap) ─┐
+│  cloudflared ─► relay :7400                            │
+│             └─► mailbox :7401 ──► /data (1GB volume)   │
+└────────────────────────────────────────────────────────┘
 ```
 
-- アプリイメージは公式イメージ（relay／mailbox は GHCR
-  `ghcr.io/bramble-sh/*`、cloudflared は Docker Hub
-  `cloudflare/cloudflared`）をバージョン＋digest で固定。
-  更新は完全自動：Dependabot検知→自動マージ→Fly Auto Deploy
-  （GitHub内で完結）。Bramble のコードは無改変
-- fly.dev 直通は閉鎖（`fly.toml` の `[[services]]` はコメントアウト。
-  復旧時はコメントを外してデプロイ）
-- **必ず1台だけ**。relay のソケットは1プロセスのメモリ内、mailbox は
-  SQLite のため、スケールアウトすると壊れる
+- Two hostnames keep routing entirely in the Tunnel; no path-based
+  reverse proxy needed.
+- The fly.dev route is closed (no public services in `fly.toml`).
+  The only entry points are the two Tunnel hostnames.
+- **Run exactly one Machine.** Relay sockets live in one process's
+  memory and the mailbox uses SQLite, so scaling out breaks sync.
+- A Node heap cap is set so everything fits in 256MB
+  (`NODE_OPTIONS=--max-old-space-size=64 --max-semi-space-size=4`).
+  Removing it will exceed 256MB.
 
-## ファイル
+## Prerequisites
 
-| ファイル | 内容 |
-|---|---|
-| `Dockerfile` | 公式2イメージ＋cloudflared の合成 |
-| `entrypoint.sh` | relay/mailbox が主プロセス。cloudflared は `TUNNEL_TOKEN` がある時だけ起動する副プロセス |
-| `fly.toml` | 1台固定・Volume・Machine ヘルスチェック2本 |
-| `DEPLOY.md` | デプロイ手順書（Tunnel 作成〜動作確認） |
-| `.github/dependabot.yml` | 固定イメージの新版検知（毎日、1PRに集約） |
+- A Fly.io account
+- A Cloudflare account and a domain you can put Tunnel hostnames on
+- The Bramble app on the devices you want to sync
 
-## セットアップ
+No `fly` CLI and no GitHub Actions deployment needed; the Fly
+dashboard and GitHub web UI are enough.
 
-### 1. Cloudflare Tunnel を作る（Bramble 専用の新規トンネル）
+## Setup
 
-既存の別アプリ用トンネルは流用しない。同じトンネルに複数コネクタを
-繋ぐと、ホスト名のルーティングが Machine 間で振り分けられてしまうため。
+### 0. Fork this repository
 
-1. Zero Trust ダッシュボード ＞ Networks ＞ Tunnels ＞ Create a tunnel
-   （Cloudflared）。名前は `bramble-sync` など
-2. 表示されるトークンを控える（後で Fly secrets に入れる）
-3. Public hostnames を2つ追加する
-   - `bramble-relay.example.com` → `http://localhost:7400`
-   - `bramble-mailbox.example.com` → `http://localhost:7401`
-4. ホスト名に Access は付けない（Bramble アプリは Access 認証
-   できない）。防御は `RELAY_TOKEN` / `MAILBOX_TOKEN` と署名検証が担う。
-   WAF の日本国内限定ルールは、海外からの同期を止めてしまうため既定では
-   付けない
+After forking, change `app` in `fly.toml` to your own Fly app name
+(e.g. `app = 'my-bramble-sync'`). You can also change
+`primary_region` to a region near you.
 
-### 2. Fly.io へデプロイ
+> If you recreate the repository from scratch instead of forking,
+> choose the **SHA-1** hash algorithm on GitHub. Fly's fetch
+> (`git fetch origin <commit SHA>`) fails on SHA-256 repositories.
 
-fly コマンドも GitHub Actions も使わない。Fly ダッシュボードの
-Launch an App（From GitHub）でこのリポジトリを選んでデプロイし、
-Secrets タブで `RELAY_TOKEN` / `MAILBOX_TOKEN` / `TUNNEL_TOKEN`
-を設定する。`fly.toml` に公開サービスがないため fly.dev 直通は
-作られない。手順の詳細は [DEPLOY.md](DEPLOY.md) の Step 3。
+### 1. Create a Cloudflare Tunnel (dedicated to Bramble)
 
-トークンはパスワードマネージャで生成した32文字以上の英数字・`-`・`_`。
-`RELAY_TOKEN` と `MAILBOX_TOKEN` は別々の値にする。
+Do not reuse a tunnel that serves another app: with multiple
+connectors on one tunnel, hostname routing gets spread across
+Machines.
 
-### 3. 動作確認
+1. Zero Trust dashboard > Networks > Tunnels > Create a tunnel
+   (Cloudflared). Name it e.g. `bramble-sync`.
+2. Note the tunnel token shown (it goes into Fly secrets later).
+3. Add two public hostnames (substitute your own domain):
+   - `bramble-relay.example.com` -> `http://localhost:7400`
+   - `bramble-mailbox.example.com` -> `http://localhost:7401`
+4. Do not put Cloudflare Access on these hostnames. The Bramble app
+   cannot do Access browser login or send Access service-token
+   headers. Defense is `RELAY_TOKEN` / `MAILBOX_TOKEN` plus
+   device-key signature verification.
+
+### 2. Deploy to Fly.io
+
+1. Fly dashboard > Launch an App > From GitHub, and pick your fork.
+   The included `fly.toml` is used as-is.
+2. After the first deploy, set three secrets in the app's Secrets tab:
+   - `RELAY_TOKEN`: 32+ characters of alphanumerics, `-`, `_`
+     (generate it in a password manager)
+   - `MAILBOX_TOKEN`: a different value, generated the same way
+   - `TUNNEL_TOKEN`: the tunnel token from step 1
+3. If the app's IPs screen shows public IPs, release them so the
+   Tunnel is the only entry point.
+
+A detailed walkthrough with troubleshooting is in
+[DEPLOY.md](DEPLOY.md) (Japanese).
+
+### 3. Verify
 
 ```sh
 curl https://bramble-relay.example.com/          # bramble signaling relay
-curl https://bramble-mailbox.example.com/health    # ok
-curl -X POST 'https://bramble-relay.example.com/ice-servers?token=...'  # STUN 一覧
-# ログは Fly ダッシュボード → アプリ → Monitoring（Logs）で確認
+curl https://bramble-mailbox.example.com/health  # ok
+curl -X POST 'https://bramble-relay.example.com/ice-servers?token=...'  # STUN list
+# Without a token, the ICE endpoint correctly returns 401.
 ```
 
-### 4. Bramble アプリ設定
+### 4. Configure the Bramble app
 
-ペアリングコード生成側デバイス（Settings ＞ Sync ＞ Advanced ＋ mailbox 設定）：
+On the device that generates the pairing code
+(Settings > Sync > Advanced, plus the mailbox settings):
 
 ```text
-Nostr relay URL        : wss://bramble-relay.example.com/?token=（RELAY_TOKEN）
-TURN / ICE servers URL : （空欄。https://bramble-relay.example.com/ice-servers?token=... が自動導出される）
-Mailbox サーバー       : https://bramble-mailbox.example.com
-Mailbox トークン       : （MAILBOX_TOKEN）
+Nostr relay URL        : wss://bramble-relay.example.com/?token=(RELAY_TOKEN)
+TURN / ICE servers URL : (leave blank; derived from the relay URL)
+Mailbox server         : https://bramble-mailbox.example.com
+Mailbox token          : (MAILBOX_TOKEN)
 ```
 
-- mailbox の URL はパスなしオリジン必須（アプリがパス付きを拒否する）
-- mailbox トークンの変更は「先にアプリ側で変える」。旧トークンでの最終
-  同期で新トークンが各デバイスへ渡る。サーバー側を先に変えると
-  mailbox 経由でしか会えないデバイスが締め出される
+- The mailbox URL must be a bare origin with no path (the app
+  rejects paths).
+- To rotate the mailbox token, change it in the app first; the final
+  sync under the old token carries the new one to every device.
+  Changing the server first locks out devices that can only meet
+  through the mailbox.
+- Do the first pairing on the same LAN (see the TURN note below).
 
-### 5. /data の確認
+## Automatic updates (optional)
 
-Fly ダッシュボードの Machine コンソール（ターミナル）から入れる。
-コンテナ内に SSH サーバーは入れていない。mailbox の中身は一時保管
-なので、通常は触る必要がない。
+Every image is pinned by version tag + digest (relay/mailbox from
+GHCR `ghcr.io/bramble-sh/*`, cloudflared from Docker Hub
+`cloudflare/cloudflared`). Enable these three and updates run
+unattended:
 
-## 運用メモ
+1. Dependabot (`.github/dependabot.yml` included; checks daily and
+   groups new versions into one PR)
+2. Auto-merge (`.github/workflows/dependabot-auto-merge.yml`
+   included; requires Settings > Actions > General > Workflow
+   permissions set to Read and write permissions)
+3. Fly Auto Deploy (Deploy on Push, enabled in the Fly dashboard
+   app settings)
 
-- **TURN は STUN のみ**。Node 版 relay の TURN は coturn 方式専用で
-  Cloudflare TURN キーは使えない。P2P が張れない環境でも mailbox 経由で
-  同期できる。初回ペアリングは同じ LAN で行うのが確実
-- **更新**：全イメージはバージョン＋digest固定で、更新は完全自動
-  （2026-12-18 決定）。Dependabot検知→自動マージ→Fly Auto Deploy
-  まで GitHub＋Fly 内で無人で回り、メジャー跳びも無条件で
-  適用される。main への push はドキュメントだけでも再デプロイが
-  走る。mailbox の DB マイグレーションは起動時に自動適用される
-- **障害時**：アプリプロセスが死ぬとコンテナが終了し Fly が再起動する。
-  cloudflared が死ぬと entrypoint が5秒間隔で再起動を試みる。
-  Tunnel 自体が使えない場合は `fly.toml` の `[[services]]` の
-  コメントを外してデプロイすれば fly.dev 直通に復旧できる
-  （relay は 443、mailbox は 8443）
-- **費用**：小さい無料枠に収まるサイズ（256MB Machine・Volume 1GB）。
-  メモリは Node ヒープ
-  上限（`NODE_OPTIONS=--max-old-space-size=64 --max-semi-space-size=4`）
-  前提で実測合計約190MB（mailbox 約83MB、relay 約51MB、cloudflared
-  推定40MB）。上限を外すと mailbox だけで約204MBまで膨らむため、
-  256MB 運用ではこの設定が必須
-- mailbox の中身は全デバイスが受け取るまでの一時保管で、実体は各
-  デバイス側にある。Volume を失ってもアプリが再セットアップする
+With this setup, major bumps are applied unconditionally. If you
+prefer to review first, drop the auto-merge workflow and merge
+Dependabot PRs manually. Note that with Auto Deploy on, even a
+docs-only push redeploys (brief downtime). Mailbox DB migrations
+apply automatically at startup and may not be downgradable. If an
+upstream update breaks things, point the app back at the official
+Bramble relay, or revert the pin-bump commit.
+
+## Operational notes
+
+- **STUN only, no TURN.** The Node relay's TURN support is
+  coturn-style only; Cloudflare TURN keys do not work with it.
+  Sync still works through the mailbox when P2P cannot connect.
+- **Failures:** if an app process dies, the container exits and Fly
+  restarts it. If cloudflared dies, the entrypoint retries every
+  5 seconds. If the Tunnel itself is unusable, uncomment the
+  `[[services]]` blocks in `fly.toml` and deploy to restore direct
+  fly.dev access (relay on 443, mailbox on 8443).
+- **Inspecting /data:** use the Machine console in the Fly
+  dashboard. There is no SSH server in the container.
+- Mailbox contents are temporary storage until every device has
+  received them; the real data lives on the devices. Losing the
+  volume is recoverable — the app re-sets-up the mailbox.
+- **Cost:** sized to fit small free-tier allowances (256MB Machine,
+  1GB volume). Check Fly's pricing page for your plan's allowance.
+
+## Files
+
+| File | Contents |
+|---|---|
+| `Dockerfile` | Composes the two official images + cloudflared |
+| `entrypoint.sh` | relay/mailbox as main processes; cloudflared as a side process only when `TUNNEL_TOKEN` is set |
+| `fly.toml` | Single Machine, volume, two Machine health checks |
+| `DEPLOY.md` | Deployment walkthrough (Japanese) |
+| `.github/dependabot.yml` | Daily new-version detection for pinned images, one grouped PR |
+| `.github/workflows/dependabot-auto-merge.yml` | Auto-merges Dependabot PRs |
