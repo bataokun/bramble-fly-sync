@@ -1,0 +1,96 @@
+# Bramble sync: Nostr relay + mailbox on one Fly Machine, fronted by a
+# Cloudflare tunnel in front. Two hostnames route directly
+# to the two processes, so no path-routing proxy is needed.
+# fly.dev direct access is closed; uncomment the [[services]] blocks
+# and deploy to recover direct access.
+
+app = 'bataokun-bramble-sync'
+primary_region = 'nrt'
+swap_size_mb = 512
+
+[env]
+  DATA_DIR = "/data"
+  # Relay: STUN only. Node relay TURN needs a coturn-style shared secret;
+  # Cloudflare TURN keys do NOT work with it. Mailbox covers sync when a
+  # direct WebRTC connection fails, so TURN is optional (see README).
+  ICE_SERVERS = '[{"urls":"stun:stun.cloudflare.com:3478"}]'
+  # Relay only trusts X-Forwarded-For from these peers. cloudflared
+  # connects from loopback and passes Cloudflare's XFF chain, whose last
+  # entry is the client IP Cloudflare observed.
+  TRUST_PROXY = "127.0.0.1,::1"
+  # Mailbox: keep at most 90 days / 700 MiB of in-transit data
+  # (1GB Volume; the rest is SQLite and headroom).
+  # The mailbox only holds data until every device acks it, so real
+  # usage is near zero most of the time; the quota only bites when a
+  # device stays offline while large attachments pile up. Over-quota
+  # posts are refused with 507 and retried after acks free space --
+  # no data loss, just delay. Grow later from the Fly dashboard.
+  RETENTION_MAX_DAYS = "90"
+  QUOTA_BYTES = "734003200"
+  # Cap the Node heap so both processes fit a 256MB Machine. Measured
+  # under concurrent max-size blob + WebSocket load: mailbox PSS ~83MB,
+  # relay ~51MB at these caps (vs ~204MB/~51MB uncapped). Blob transfer
+  # speed unchanged. Without the cap the mailbox alone exceeds 200MB.
+  NODE_OPTIONS = "--max-old-space-size=64 --max-semi-space-size=4"
+
+# Secrets (never in this file): set RELAY_TOKEN, MAILBOX_TOKEN and
+# TUNNEL_TOKEN in the Fly dashboard (app -> Secrets).
+
+# --- fly.dev direct access is closed (recovery: uncomment and deploy) ---
+# Relay on 443, mailbox on 8443. In recovery mode the app settings
+# become wss://bataokun-bramble-sync.fly.dev/?token=... and
+# https://bataokun-bramble-sync.fly.dev:8443.
+# [[services]]
+#   internal_port = 7400
+#   protocol = "tcp"
+#   [[services.ports]]
+#     port = 443
+#     handlers = ["tls", "http"]
+#
+# [[services]]
+#   internal_port = 7401
+#   protocol = "tcp"
+#   [[services.ports]]
+#     port = 8443
+#     handlers = ["tls", "http"]
+
+# Machine-level health checks (work without a public service).
+# Relay health (GET / -> "bramble signaling relay")
+[[checks]]
+  name = "relay"
+  type = "http"
+  port = 7400
+  path = "/"
+  interval = "15s"
+  timeout = "5s"
+  grace_period = "20s"
+
+# Mailbox health (GET /health -> "ok")
+[[checks]]
+  name = "mailbox"
+  type = "http"
+  port = 7401
+  path = "/health"
+  interval = "15s"
+  timeout = "5s"
+  grace_period = "20s"
+
+[[mounts]]
+  # Created automatically at first deploy with initial_size below.
+  # (Sized to fit small free-tier volume allowances.)
+  source = 'bramble_data'
+  destination = '/data'
+  initial_size = '1gb'
+
+[deploy]
+  # One Machine + one volume: replace in place (brief downtime on deploy).
+  # Single-instance by design: relay sockets live in one process's memory
+  # and the mailbox is a SQLite file. Never scale past 1 Machine.
+  strategy = 'immediate'
+
+[[vm]]
+  size = 'shared-cpu-1x'
+  # 256MB: fits small free-tier allowances.
+  # Measured total under concurrent max load ~190MB including a
+  # cloudflared estimate; swap_size_mb above absorbs transients.
+  memory = '256mb'
