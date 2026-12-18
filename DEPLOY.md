@@ -43,7 +43,11 @@
    DNS レコードは自動で作られる。Service Type は HTTP（HTTPS ではない。
    TLS は Cloudflare 側で終端し、トンネル内は平文でよい）
 
-5. ホスト名に Access は付けない（Bramble アプリは Access 認証できない）
+5. Access を付ける場合は、アプリが通れる形にする（Bramble アプリは
+   Access 認証できない）。自宅の固定 IPv4 と IPv6 プレフィックス
+   （例：`xxxx:xxxx:xxxx:xx00::/64`）を Bypass し、Zero Trust の
+   特定ユーザーだけを Allow する2ポリシー構成がおすすめ。出先では
+   Cloudflare One（WARP）経由のデバイスだけが通る
 
 この時点ではトンネルの状態は Down / Inactive のままで正しい
 （コネクタは Step 3 のデプロイで初めて繋がる）。
