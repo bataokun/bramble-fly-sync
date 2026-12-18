@@ -63,10 +63,21 @@ fork したら `fly.toml` の `app` を自分の Fly アプリ名に書き換え
 3. Public hostnames を2つ追加する（ドメインは自分のものに読み替え）
    - `bramble-relay.example.com` → `http://localhost:7400`
    - `bramble-mailbox.example.com` → `http://localhost:7401`
-4. ホスト名に Cloudflare Access は付けないでください。Bramble
-   アプリは Access のブラウザログインもサービストークンヘッダ送信も
-   できません。防御は `RELAY_TOKEN` / `MAILBOX_TOKEN` と
-   デバイス鍵の署名検証が担います
+4. Cloudflare Access を付ける場合は、アプリが認証を通れる形に
+   してください。Bramble アプリは Access のブラウザログインも
+   サービストークンヘッダ送信もできません。おすすめは次の2ポリシー
+   構成です
+   - **Bypass**：自宅の固定 IPv4 と IPv6 プレフィックス
+     （例：`xxxx:xxxx:xxxx:xx00::/64`）からのアクセスを素通しする。
+     自宅のデバイスはそのまま同期できます
+   - **Allow**：Zero Trust の特定ユーザーだけを許可する。出先では
+     Cloudflare One（WARP）でそのユーザーとして接続したデバイス
+     だけが通ります
+
+   この形だと、入口は「自宅」か「Cloudflare One 経由」に絞れます。
+   逆に、出先で WARP を繋いでいないデバイスは同期できません。
+   Access を付けない場合は `RELAY_TOKEN` / `MAILBOX_TOKEN` と
+   デバイス鍵の署名検証が防御を担います
 
 ### 2. Fly.io へデプロイ
 
