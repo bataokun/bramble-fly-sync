@@ -163,3 +163,8 @@ Bramble relay, or revert the pin-bump commit.
 | `DEPLOY.md` | Deployment walkthrough (Japanese) |
 | `.github/dependabot.yml` | Daily new-version detection for pinned images, one grouped PR |
 | `.github/workflows/dependabot-auto-merge.yml` | Auto-merges Dependabot PRs |
+
+## License
+
+GPL-3.0, same as [Bramble](https://github.com/bramble-sh/bramble).
+See [LICENSE](LICENSE).
