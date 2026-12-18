@@ -63,10 +63,21 @@ Machines.
 3. Add two public hostnames (substitute your own domain):
    - `bramble-relay.example.com` -> `http://localhost:7400`
    - `bramble-mailbox.example.com` -> `http://localhost:7401`
-4. Do not put Cloudflare Access on these hostnames. The Bramble app
-   cannot do Access browser login or send Access service-token
-   headers. Defense is `RELAY_TOKEN` / `MAILBOX_TOKEN` plus
-   device-key signature verification.
+4. If you put Cloudflare Access on these hostnames, shape it so the
+   app can still get through: the Bramble app cannot do Access
+   browser login or send Access service-token headers. A setup that
+   works is two policies:
+   - **Bypass** for your home connection: your fixed IPv4 address
+     and your IPv6 prefix (e.g. `xxxx:xxxx:xxxx:xx00::/64`).
+     Devices at home sync as-is.
+   - **Allow** only your specific Zero Trust user. Away from home,
+     only devices connected through Cloudflare One (WARP) as that
+     user get through.
+
+   This narrows the entry point to "at home" or "via Cloudflare
+   One". The trade-off: a device away from home without WARP
+   connected cannot sync. Without Access, defense is `RELAY_TOKEN`
+   / `MAILBOX_TOKEN` plus device-key signature verification.
 
 ### 2. Deploy to Fly.io
 
