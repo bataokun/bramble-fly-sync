@@ -163,3 +163,8 @@ pin 更新コミットを revert してください。
 | `DEPLOY.md` | デプロイ手順書（Tunnel 作成〜動作確認、日本語） |
 | `.github/dependabot.yml` | 固定イメージの新版検知（毎日、1PRに集約） |
 | `.github/workflows/dependabot-auto-merge.yml` | Dependabot PR の自動マージ |
+
+## ライセンス
+
+[Bramble](https://github.com/bramble-sh/bramble) と同じ GPL-3.0 です。
+[LICENSE](LICENSE) を参照してください。
