@@ -1,0 +1,31 @@
+name: Dependabot auto-merge
+
+# Full automation (user decision 2026-12-18): Dependabot detects new
+# container images and opens a grouped PR; this workflow merges it
+# immediately (including major bumps, unconditionally); Fly Auto
+# Deploy (Deploy on Push) then deploys main. No agent in the loop.
+on: pull_request
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  auto-merge:
+    if: github.actor == 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Merge Dependabot PR
+        run: |
+          for i in 1 2 3 4 5; do
+            if gh pr merge --squash "$PR_URL"; then
+              exit 0
+            fi
+            echo "merge not ready yet, retrying in 10s ($i/5)"
+            sleep 10
+          done
+          echo "failed to merge Dependabot PR" >&2
+          exit 1
+        env:
+          PR_URL: ${{ github.event.pull_request.html_url }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
